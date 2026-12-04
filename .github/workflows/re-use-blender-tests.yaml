@@ -63,6 +63,21 @@ on:
         required: false
         type: string
         default: ""
+      windows-defender-exclusions:
+        description: >-
+          On a GitHub-hosted Windows runner, exclude the workspace, the runner's temporary and tool
+          folders and the uv cache, and the Python, uv and Git processes, from Microsoft Defender's
+          real-time scanning before the job checks anything out. The VM is discarded after the job.
+        required: false
+        type: boolean
+        default: false
+      single-bpy-install:
+        description: >-
+          Install the locked dependencies without bpy, then bpy for blender-version once, instead of
+          installing the locked bpy and replacing it.
+        required: false
+        type: boolean
+        default: false
 
     secrets:
       CODECOV_TOKEN:
@@ -213,6 +228,23 @@ jobs:
           runner-environment: ${{ runner.environment }}
           minimum-free-space-gib: ${{ inputs.minimum-free-space-gib }}
 
+      # Real-time scanning of every file the tests write and read (bpy, saved .blend files, wheels) slows
+      # GitHub-hosted Windows runners; the VM is discarded after the job.
+      - name: Exclude the job's folders and tools from Defender scanning
+        if: inputs.windows-defender-exclusions && runner.os == 'Windows' && runner.environment == 'github-hosted'
+        continue-on-error: true
+        shell: powershell
+        env:
+          CACHE_DIRECTORY: ${{ steps.storage.outputs.cache-directory }}
+        run: |
+          $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:RUNNER_TOOL_CACHE, $env:TEMP,
+            "$env:LOCALAPPDATA\uv", $env:CACHE_DIRECTORY) | Where-Object { $_ }
+          Add-MpPreference -ExclusionPath $paths
+          Add-MpPreference -ExclusionProcess @("python.exe", "uv.exe", "git.exe", "git-lfs.exe")
+          $preference = Get-MpPreference
+          Write-Output "Excluded paths: $($preference.ExclusionPath -join ', ')"
+          Write-Output "Excluded processes: $($preference.ExclusionProcess -join ', ')"
+
       # Git for Windows puts bash.exe in bin\ but only cmd\ on PATH, so on a self-hosted Windows runner
       # `shell: bash` (ours and codecov's) otherwise resolves to the WSL launcher in System32.
       - name: Put Git Bash ahead of the WSL launcher
@@ -314,10 +346,20 @@ jobs:
         run: uv python install ${{ inputs.python-version }}
 
       - name: Install Dependencies
+        if: ${{ !inputs.single-bpy-install }}
         run: |
           cd ${{ inputs.extra || inputs.base }}-addon
           uv sync --python ${{ inputs.python-version }}
           uv pip install --upgrade bpy==${{ inputs.blender-version }}.*
+
+      # Downloads bpy once: the locked dependencies without bpy, then bpy for blender-version.
+      - name: Install Dependencies (one bpy download)
+        if: ${{ inputs.single-bpy-install }}
+        shell: bash
+        run: |
+          cd ${{ inputs.extra || inputs.base }}-addon
+          uv sync --python ${{ inputs.python-version }} --no-install-package bpy
+          uv pip install "bpy==${{ inputs.blender-version }}.*"
 
       - name: Download wheel artifacts
         if: inputs.wheel-artifacts != ''
