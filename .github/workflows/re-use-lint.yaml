@@ -5,6 +5,13 @@ on:
       python-version:
         required: true
         type: string
+      pre-commit-skip:
+        description: >-
+          Comma-separated pre-commit hook ids to skip in the Pre-commit Hooks job, beside no-commit-to-branch: hooks
+          another job of the caller already runs (default none, so every hook runs).
+        required: false
+        type: string
+        default: ""
 
 jobs:
   lint:
@@ -150,6 +157,6 @@ jobs:
 
       - name: Run pre-commit
         env:
-          SKIP: no-commit-to-branch
+          SKIP: ${{ inputs.pre-commit-skip && format('no-commit-to-branch,{0}', inputs.pre-commit-skip) || 'no-commit-to-branch' }}
         run: |
           pre-commit run --all-files --show-diff-on-failure --color always
