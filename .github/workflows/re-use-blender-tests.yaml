@@ -323,8 +323,8 @@ jobs:
           submodules: true
           token: ${{ secrets.GH_PAT }}
 
-      # actions/checkout fetches LFS objects with no time limit, and on the self-hosted Linux runners (git-lfs 3.0.2)
-      # a transfer can stall with no output until the job times out. So the checkouts above leave LFS files as
+      # actions/checkout fetches LFS objects with no time limit, and on the self-hosted runners (Linux and macOS) a
+      # transfer can stall with no output until the job times out. So the checkouts above leave LFS files as
       # pointers, and this step fetches them: each attempt is time-limited and retried, and a self-hosted runner keeps
       # the objects in its tool cache, so a job downloads only objects that runner has not fetched before.
       - name: Fetch LFS objects
@@ -354,17 +354,44 @@ jobs:
             fi
           fi
 
-          # GNU timeout ends the whole process group, git-lfs included. Without it (macOS) attempts are not limited.
-          gnu_timeout=false
+          # GNU timeout (Linux, Git Bash) ends the whole process group, git-lfs included. macOS has no GNU timeout, so
+          # perl does the same there: it runs the command in a process group of its own and ends that group at the
+          # limit, with SIGTERM and, 30 seconds later, SIGKILL. Either way a timed-out attempt exits with 124.
+          limiter=none
           if timeout --version 2>/dev/null | grep -i coreutils >/dev/null; then
-            gnu_timeout=true
+            limiter=timeout
+          elif command -v perl >/dev/null 2>&1; then
+            limiter=perl
+          else
+            echo "::warning::Neither GNU timeout nor perl is installed, so LFS fetches have no time limit."
           fi
           time_limited() {
-            if [ "$gnu_timeout" = true ]; then
-              timeout --kill-after=30 "$ATTEMPT_SECONDS" "$@"
-            else
-              "$@"
-            fi
+            case "$limiter" in
+              timeout)
+                timeout --kill-after=30 "$ATTEMPT_SECONDS" "$@"
+                ;;
+              perl)
+                perl -MPOSIX=:sys_wait_h -e '
+                  my $seconds = shift @ARGV;
+                  my $pid = fork;
+                  die "fork failed: $!\n" unless defined $pid;
+                  if ($pid == 0) { setpgrp(0, 0); exec { $ARGV[0] } @ARGV; exit 127; }
+                  local $SIG{ALRM} = sub {
+                    kill "TERM", -$pid;
+                    for (1 .. 30) { exit 124 if waitpid($pid, WNOHANG) > 0; sleep 1; }
+                    kill "KILL", -$pid;
+                    waitpid($pid, 0);
+                    exit 124;
+                  };
+                  alarm $seconds;
+                  waitpid($pid, 0);
+                  exit(($? & 127) ? 128 + ($? & 127) : $? >> 8);
+                ' "$ATTEMPT_SECONDS" "$@"
+                ;;
+              *)
+                "$@"
+                ;;
+            esac
           }
 
           fetch_lfs() {
