@@ -300,7 +300,6 @@ jobs:
         with:
           repository: "poly-hammer/${{ inputs.base }}-addon"
           path: ${{ inputs.base }}-addon
-          lfs: true
           submodules: true
           ref: ${{ inputs.base-branch }}
           token: ${{ secrets.GH_PAT }}
@@ -321,9 +320,87 @@ jobs:
         uses: actions/checkout@v7
         with:
           path: ${{ inputs.extra }}-addon
-          lfs: true
           submodules: true
           token: ${{ secrets.GH_PAT }}
+
+      # actions/checkout fetches LFS objects with no time limit, and on the self-hosted Linux runners (git-lfs 3.0.2)
+      # a transfer can stall with no output until the job times out. So the checkouts above leave LFS files as
+      # pointers, and this step fetches them: each attempt is time-limited and retried, and a self-hosted runner keeps
+      # the objects in its tool cache, so a job downloads only objects that runner has not fetched before.
+      - name: Fetch LFS objects
+        if: inputs.base != '' || inputs.extra != ''
+        shell: bash
+        env:
+          REPOSITORIES: >-
+            ${{ inputs.base != '' && format('{0}-addon', inputs.base) || '' }}
+            ${{ inputs.extra != '' && format('{0}-addon', inputs.extra) || '' }}
+          LFS_STORE: ${{ runner.environment != 'github-hosted' && format('{0}/poly-hammer-git-lfs', runner.tool_cache) || '' }}
+          ATTEMPT_SECONDS: "300"
+          ATTEMPTS: "3"
+        run: |
+          if ! git lfs version; then
+            echo "::error::Git LFS is not installed on this runner."
+            exit 1
+          fi
+
+          if [ -n "$LFS_STORE" ]; then
+            # C:/... is a path both git-lfs and Git Bash's own tools read.
+            if command -v cygpath >/dev/null 2>&1; then
+              LFS_STORE=$(cygpath -m "$LFS_STORE")
+            fi
+            # Objects no job has used for 30 days are removed; each job touches the objects it uses.
+            if [ -d "$LFS_STORE" ]; then
+              find "$LFS_STORE" -type f -mtime +30 -delete
+            fi
+          fi
+
+          # GNU timeout ends the whole process group, git-lfs included. Without it (macOS) attempts are not limited.
+          gnu_timeout=false
+          if timeout --version 2>/dev/null | grep -i coreutils >/dev/null; then
+            gnu_timeout=true
+          fi
+          time_limited() {
+            if [ "$gnu_timeout" = true ]; then
+              timeout --kill-after=30 "$ATTEMPT_SECONDS" "$@"
+            else
+              "$@"
+            fi
+          }
+
+          fetch_lfs() {
+            local directory=$1 attempt oid
+            if [ -z "$(git -C "$directory" lfs ls-files)" ]; then
+              return 0
+            fi
+            git -C "$directory" lfs install --local >/dev/null
+            if [ -n "$LFS_STORE" ]; then
+              git -C "$directory" config --local lfs.storage "$LFS_STORE"
+            fi
+            for attempt in $(seq 1 "$ATTEMPTS"); do
+              SECONDS=0
+              if (cd "$directory" && time_limited git lfs fetch); then
+                git -C "$directory" lfs checkout
+                echo "Fetched the LFS objects of $directory in ${SECONDS}s."
+                if [ -n "$LFS_STORE" ]; then
+                  git -C "$directory" lfs ls-files --long | cut -d ' ' -f 1 | while read -r oid; do
+                    touch -c "$LFS_STORE/objects/${oid:0:2}/${oid:2:2}/$oid"
+                  done
+                fi
+                return 0
+              fi
+              echo "::warning::Fetching the LFS objects of $directory failed after ${SECONDS}s (attempt $attempt of $ATTEMPTS)."
+            done
+            echo "::error::Could not fetch the LFS objects of $directory."
+            return 1
+          }
+
+          for repository in $REPOSITORIES; do
+            fetch_lfs "$repository"
+            git -C "$repository" submodule foreach --quiet --recursive 'echo "$displaypath"' > "$RUNNER_TEMP/submodules.txt"
+            while IFS= read -r submodule; do
+              fetch_lfs "$repository/$submodule"
+            done < "$RUNNER_TEMP/submodules.txt"
+          done
 
       # setup-python's macOS builds only install into /Users/runner/hostedtoolcache, which a
       # self-hosted Mac does not have, so self-hosted runners get Python from uv instead.
@@ -435,10 +512,14 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+      # A stalled upload otherwise holds the job until the operating system gives the connection up (about 16 minutes
+      # on a self-hosted Linux runner on 2026-12-11), and a failed upload never failed the job.
       - name: Upload coverage reports to Codecov
         if: >-
           !cancelled() &&
           hashFiles(format('./{0}-addon/reports/coverage/results.xml', inputs.extra || inputs.base)) != ''
+        timeout-minutes: 5
+        continue-on-error: true
         uses: codecov/codecov-action@v7
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -449,6 +530,8 @@ jobs:
         if: >-
           !cancelled() &&
           hashFiles(format('./{0}-addon/reports/pytest/results.xml', inputs.extra || inputs.base)) != ''
+        timeout-minutes: 5
+        continue-on-error: true
         uses: codecov/codecov-action@v7
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
