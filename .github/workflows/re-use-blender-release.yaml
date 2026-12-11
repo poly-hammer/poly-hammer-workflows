@@ -37,7 +37,7 @@ on:
           "required" signs every Windows .pyd, .dll and .exe the packages ship, loose or inside a wheel, with Azure
           Artifact Signing, and refuses to release a package holding one without a valid, timestamped signature
           (Smart App Control blocks unsigned binaries). "off" packages them as they are. The caller's job must grant
-          `id-token: write`, and the AZURE_* and ARTIFACT_SIGNING_* secrets must be set.
+          `id-token: write`, and the AZURE_SIGNING_* secrets must be set.
         required: false
         type: string
         default: "off"
@@ -54,17 +54,17 @@ on:
         required: false
       # Code signing (code-signing: required). The Entra application signs in through GitHub's OIDC token, so no
       # Azure password or key is stored: these are identifiers only.
-      AZURE_CLIENT_ID:
+      AZURE_SIGNING_CLIENT_ID:
         required: false
-      AZURE_TENANT_ID:
+      AZURE_SIGNING_TENANT_ID:
         required: false
-      AZURE_SUBSCRIPTION_ID:
+      AZURE_SIGNING_SUBSCRIPTION_ID:
         required: false
-      ARTIFACT_SIGNING_ENDPOINT:
+      AZURE_SIGNING_ENDPOINT:
         required: false
-      ARTIFACT_SIGNING_ACCOUNT:
+      AZURE_SIGNING_ACCOUNT:
         required: false
-      ARTIFACT_SIGNING_PROFILE:
+      AZURE_SIGNING_PROFILE:
         required: false
 
 jobs:
@@ -163,9 +163,9 @@ jobs:
         if: inputs.code-signing == 'required'
         uses: azure/login@v2
         with:
-          client-id: ${{ secrets.AZURE_CLIENT_ID }}
-          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
-          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+          client-id: ${{ secrets.AZURE_SIGNING_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_SIGNING_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SIGNING_SUBSCRIPTION_ID }}
 
       - name: Get an Artifact Signing token
         if: inputs.code-signing == 'required'
@@ -183,7 +183,7 @@ jobs:
           ENVIRONMENT: ${{ inputs.environment }}
           PORTAL_API_KEY: ${{ inputs.environment == 'production' && secrets.POLY_HAMMER_PORTAL_API_KEY_PRODUCTION || secrets.POLY_HAMMER_PORTAL_API_KEY_STAGING }}
           CODE_SIGNING: ${{ inputs.code-signing }}
-          ARTIFACT_SIGNING_ENDPOINT: ${{ secrets.ARTIFACT_SIGNING_ENDPOINT }}
-          ARTIFACT_SIGNING_ACCOUNT: ${{ secrets.ARTIFACT_SIGNING_ACCOUNT }}
-          ARTIFACT_SIGNING_PROFILE: ${{ secrets.ARTIFACT_SIGNING_PROFILE }}
+          ARTIFACT_SIGNING_ENDPOINT: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+          ARTIFACT_SIGNING_ACCOUNT: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+          ARTIFACT_SIGNING_PROFILE: ${{ secrets.AZURE_SIGNING_PROFILE }}
         run: uv run --no-sync python -m poly_hammer_utils.extension.${{ inputs.addon-id }}
