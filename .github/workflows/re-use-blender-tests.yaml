@@ -335,7 +335,7 @@ jobs:
             ${{ inputs.base != '' && format('{0}-addon', inputs.base) || '' }}
             ${{ inputs.extra != '' && format('{0}-addon', inputs.extra) || '' }}
           LFS_STORE: ${{ runner.environment != 'github-hosted' && format('{0}/poly-hammer-git-lfs', runner.tool_cache) || '' }}
-          ATTEMPT_SECONDS: "600"
+          ATTEMPT_SECONDS: "300"
           ATTEMPTS: "3"
         run: |
           if ! git lfs version; then
@@ -512,10 +512,14 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+      # A stalled upload otherwise holds the job until the operating system gives the connection up (about 16 minutes
+      # on a self-hosted Linux runner on 2026-12-11), and a failed upload never failed the job.
       - name: Upload coverage reports to Codecov
         if: >-
           !cancelled() &&
           hashFiles(format('./{0}-addon/reports/coverage/results.xml', inputs.extra || inputs.base)) != ''
+        timeout-minutes: 5
+        continue-on-error: true
         uses: codecov/codecov-action@v7
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -526,6 +530,8 @@ jobs:
         if: >-
           !cancelled() &&
           hashFiles(format('./{0}-addon/reports/pytest/results.xml', inputs.extra || inputs.base)) != ''
+        timeout-minutes: 5
+        continue-on-error: true
         uses: codecov/codecov-action@v7
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
