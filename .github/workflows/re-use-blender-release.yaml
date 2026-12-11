@@ -32,6 +32,15 @@ on:
         required: false
         type: string
         default: ""
+      code-signing:
+        description: >-
+          "required" signs every Windows .pyd, .dll and .exe the packages ship, loose or inside a wheel, with Azure
+          Artifact Signing, and refuses to release a package holding one without a valid, timestamped signature
+          (Smart App Control blocks unsigned binaries). "off" packages them as they are. The caller's job must grant
+          `id-token: write`, and the AZURE_SIGNING_* secrets must be set.
+        required: false
+        type: string
+        default: "off"
     secrets:
       GH_PAT:
         required: true
@@ -42,6 +51,20 @@ on:
       POLY_HAMMER_PORTAL_API_KEY_PRODUCTION:
         required: false
       POLY_HAMMER_PORTAL_API_KEY_STAGING:
+        required: false
+      # Code signing (code-signing: required). The Entra application signs in through GitHub's OIDC token, so no
+      # Azure password or key is stored: these are identifiers only.
+      AZURE_SIGNING_CLIENT_ID:
+        required: false
+      AZURE_SIGNING_TENANT_ID:
+        required: false
+      AZURE_SIGNING_SUBSCRIPTION_ID:
+        required: false
+      AZURE_SIGNING_ENDPOINT:
+        required: false
+      AZURE_SIGNING_ACCOUNT:
+        required: false
+      AZURE_SIGNING_PROFILE:
         required: false
 
 jobs:
@@ -110,6 +133,48 @@ jobs:
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: us-east-1
 
+      # A poly-hammer-utils before 0.4.8 ignores CODE_SIGNING and would release unsigned binaries.
+      - name: Check poly-hammer-utils can sign
+        if: inputs.code-signing == 'required'
+        run: uv run --no-sync python -c "import poly_hammer_utils.extension.signing"
+
+      # jsign signs Windows binaries with Azure Artifact Signing from this Linux runner.
+      - name: Set up Java for jsign
+        if: inputs.code-signing == 'required'
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Download jsign
+        if: inputs.code-signing == 'required'
+        shell: bash
+        env:
+          JSIGN_VERSION: "7.6"
+          JSIGN_SHA256: "6cf58aa080e7ff82656f320cff8d4a3bff30408df8766806dcba3740dd839fa5"
+        run: |
+          jar="$RUNNER_TEMP/jsign-$JSIGN_VERSION.jar"
+          curl -fsSL --retry 3 -o "$jar" "https://repo1.maven.org/maven2/net/jsign/jsign/$JSIGN_VERSION/jsign-$JSIGN_VERSION.jar"
+          echo "$JSIGN_SHA256  $jar" | sha256sum --check --strict -
+          echo "JSIGN_JAR=$jar" >> "$GITHUB_ENV"
+
+      # The federated credential trusts this repository and environment, so the job signs in without a secret.
+      - name: Sign in to Azure for code signing
+        if: inputs.code-signing == 'required'
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_SIGNING_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_SIGNING_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SIGNING_SUBSCRIPTION_ID }}
+
+      - name: Get an Artifact Signing token
+        if: inputs.code-signing == 'required'
+        shell: bash
+        run: |
+          token=$(az account get-access-token --resource https://codesigning.azure.net --query accessToken --output tsv)
+          echo "::add-mask::$token"
+          echo "ARTIFACT_SIGNING_TOKEN=$token" >> "$GITHUB_ENV"
+
       - name: Create Portal Release
         env:
           GH_PAT: ${{ secrets.GH_PAT }}
@@ -117,4 +182,8 @@ jobs:
           GITHUB_REPO: ${{ github.repository }}
           ENVIRONMENT: ${{ inputs.environment }}
           PORTAL_API_KEY: ${{ inputs.environment == 'production' && secrets.POLY_HAMMER_PORTAL_API_KEY_PRODUCTION || secrets.POLY_HAMMER_PORTAL_API_KEY_STAGING }}
+          CODE_SIGNING: ${{ inputs.code-signing }}
+          ARTIFACT_SIGNING_ENDPOINT: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+          ARTIFACT_SIGNING_ACCOUNT: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+          ARTIFACT_SIGNING_PROFILE: ${{ secrets.AZURE_SIGNING_PROFILE }}
         run: uv run --no-sync python -m poly_hammer_utils.extension.${{ inputs.addon-id }}
