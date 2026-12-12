@@ -34,10 +34,12 @@ on:
         default: ""
       code-signing:
         description: >-
-          "required" signs every Windows .pyd, .dll and .exe the packages ship, loose or inside a wheel, with Azure
-          Artifact Signing, and refuses to release a package holding one without a valid, timestamped signature
-          (Smart App Control blocks unsigned binaries). "off" packages them as they are. The caller's job must grant
-          `id-token: write`, and the AZURE_SIGNING_* secrets must be set.
+          "required" signs every binary the packages ship, loose or inside a wheel, and refuses to release a package
+          holding one without a valid, timestamped signature: Windows .pyd, .dll and .exe files with Azure Artifact
+          Signing (Smart App Control blocks unsigned binaries), and macOS Mach-O files with the Developer ID
+          Application identity, notarized by Apple (Gatekeeper blocks quarantined binaries that are not). "off"
+          packages them as they are. The caller's job must grant `id-token: write`, and the AZURE_SIGNING_* and
+          APPLE_* secrets must be set.
         required: false
         type: string
         default: "off"
@@ -65,6 +67,20 @@ on:
       AZURE_SIGNING_ACCOUNT:
         required: false
       AZURE_SIGNING_PROFILE:
+        required: false
+      # macOS signing and notarization (code-signing: required): the Developer ID Application private key and
+      # certificate as PEM, the App Store Connect API key (.p8 PEM) with its key ID and issuer ID, and the team ID.
+      APPLE_DEVELOPER_ID_KEY:
+        required: false
+      APPLE_DEVELOPER_ID_CERTIFICATE:
+        required: false
+      APPLE_NOTARY_KEY:
+        required: false
+      APPLE_NOTARY_KEY_ID:
+        required: false
+      APPLE_NOTARY_ISSUER_ID:
+        required: false
+      APPLE_TEAM_ID:
         required: false
 
 jobs:
@@ -133,10 +149,32 @@ jobs:
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: us-east-1
 
-      # A poly-hammer-utils before 0.4.8 ignores CODE_SIGNING and would release unsigned binaries.
+      # A poly-hammer-utils before 0.4.8 ignores CODE_SIGNING, and one before 0.5.0 signs no macOS binaries, so either
+      # would release unsigned binaries.
       - name: Check poly-hammer-utils can sign
         if: inputs.code-signing == 'required'
-        run: uv run --no-sync python -c "import poly_hammer_utils.extension.signing"
+        run: uv run --no-sync python -c "from poly_hammer_utils.extension.signing_macos import sign_macos_binaries"
+
+      - name: Check the Apple signing secrets
+        if: inputs.code-signing == 'required'
+        shell: bash
+        env:
+          APPLE_DEVELOPER_ID_KEY: ${{ secrets.APPLE_DEVELOPER_ID_KEY }}
+          APPLE_DEVELOPER_ID_CERTIFICATE: ${{ secrets.APPLE_DEVELOPER_ID_CERTIFICATE }}
+          APPLE_NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          missing=""
+          for name in APPLE_DEVELOPER_ID_KEY APPLE_DEVELOPER_ID_CERTIFICATE APPLE_NOTARY_KEY APPLE_NOTARY_KEY_ID \
+            APPLE_NOTARY_ISSUER_ID APPLE_TEAM_ID; do
+            [ -n "${!name}" ] || missing="$missing $name"
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::code-signing: required needs these secrets to sign macOS binaries:$missing"
+            exit 1
+          fi
 
       # jsign signs Windows binaries with Azure Artifact Signing from this Linux runner.
       - name: Set up Java for jsign
@@ -157,6 +195,49 @@ jobs:
           curl -fsSL --retry 3 -o "$jar" "https://repo1.maven.org/maven2/net/jsign/jsign/$JSIGN_VERSION/jsign-$JSIGN_VERSION.jar"
           echo "$JSIGN_SHA256  $jar" | sha256sum --check --strict -
           echo "JSIGN_JAR=$jar" >> "$GITHUB_ENV"
+
+      # rcodesign (apple-codesign) signs and notarizes macOS binaries from this Linux runner.
+      - name: Download rcodesign
+        if: inputs.code-signing == 'required'
+        shell: bash
+        env:
+          RCODESIGN_VERSION: "0.29.0"
+          RCODESIGN_SHA256: "dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002"
+        run: |
+          name="apple-codesign-$RCODESIGN_VERSION-x86_64-unknown-linux-musl"
+          archive="$RUNNER_TEMP/$name.tar.gz"
+          curl -fsSL --retry 3 -o "$archive" \
+            "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F$RCODESIGN_VERSION/$name.tar.gz"
+          echo "$RCODESIGN_SHA256  $archive" | sha256sum --check --strict -
+          tar -xzf "$archive" -C "$RUNNER_TEMP"
+          "$RUNNER_TEMP/$name/rcodesign" --version
+          echo "RCODESIGN=$RUNNER_TEMP/$name/rcodesign" >> "$GITHUB_ENV"
+
+      # The signing identity and notary key go into a folder only this job can read, and are removed after the release.
+      - name: Write the Apple signing files
+        if: inputs.code-signing == 'required'
+        shell: bash
+        env:
+          APPLE_DEVELOPER_ID_KEY: ${{ secrets.APPLE_DEVELOPER_ID_KEY }}
+          APPLE_DEVELOPER_ID_CERTIFICATE: ${{ secrets.APPLE_DEVELOPER_ID_CERTIFICATE }}
+          APPLE_NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+        run: |
+          folder="$RUNNER_TEMP/apple-signing"
+          rm -rf "$folder"
+          (umask 077 && mkdir "$folder")
+          printf '%s\n' "$APPLE_DEVELOPER_ID_KEY" > "$folder/developer-id.key"
+          printf '%s\n' "$APPLE_DEVELOPER_ID_CERTIFICATE" > "$folder/developer-id.pem"
+          printf '%s\n' "$APPLE_NOTARY_KEY" > "$folder/notary.p8"
+          "$RCODESIGN" encode-app-store-connect-api-key --output-path "$folder/notary.json" \
+            "$APPLE_NOTARY_ISSUER_ID" "$APPLE_NOTARY_KEY_ID" "$folder/notary.p8"
+          rm "$folder/notary.p8"
+          {
+            echo "APPLE_SIGNING_KEY_FILE=$folder/developer-id.key"
+            echo "APPLE_SIGNING_CERTIFICATE_FILE=$folder/developer-id.pem"
+            echo "APPLE_NOTARY_API_KEY_FILE=$folder/notary.json"
+          } >> "$GITHUB_ENV"
 
       # The federated credential trusts this repository and environment, so the job signs in without a secret.
       - name: Sign in to Azure for code signing
@@ -186,4 +267,10 @@ jobs:
           ARTIFACT_SIGNING_ENDPOINT: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
           ARTIFACT_SIGNING_ACCOUNT: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
           ARTIFACT_SIGNING_PROFILE: ${{ secrets.AZURE_SIGNING_PROFILE }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: uv run --no-sync python -m poly_hammer_utils.extension.${{ inputs.addon-id }}
+
+      - name: Remove the Apple signing files
+        if: always() && inputs.code-signing == 'required'
+        shell: bash
+        run: rm -rf "$RUNNER_TEMP/apple-signing"
