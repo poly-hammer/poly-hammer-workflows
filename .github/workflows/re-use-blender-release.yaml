@@ -89,6 +89,9 @@ jobs:
     timeout-minutes: ${{ inputs.timeout-minutes }}
     runs-on: ubuntu-latest
     environment: ${{ inputs.environment }}
+    env:
+      JSIGN_VERSION: "7.6"
+      JSIGN_SHA256: "6cf58aa080e7ff82656f320cff8d4a3bff30408df8766806dcba3740dd839fa5"
     steps:
       - name: Checkout Repo
         uses: actions/checkout@v7
@@ -184,16 +187,39 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - name: Download jsign
+      - name: Cache jsign
+        if: inputs.code-signing == 'required'
+        uses: actions/cache@v5
+        with:
+          path: ${{ runner.temp }}/jsign-${{ env.JSIGN_VERSION }}.jar
+          key: jsign-${{ env.JSIGN_VERSION }}-${{ env.JSIGN_SHA256 }}
+
+      - name: Verify or download jsign
         if: inputs.code-signing == 'required'
         shell: bash
-        env:
-          JSIGN_VERSION: "7.6"
-          JSIGN_SHA256: "6cf58aa080e7ff82656f320cff8d4a3bff30408df8766806dcba3740dd839fa5"
         run: |
-          jar="$RUNNER_TEMP/jsign-$JSIGN_VERSION.jar"
-          curl -fsSL --retry 3 -o "$jar" "https://repo1.maven.org/maven2/net/jsign/jsign/$JSIGN_VERSION/jsign-$JSIGN_VERSION.jar"
-          echo "$JSIGN_SHA256  $jar" | sha256sum --check --strict -
+          filename="jsign-$JSIGN_VERSION.jar"
+          jar="$RUNNER_TEMP/$filename"
+
+          verify_jar() {
+            echo "$JSIGN_SHA256  $1" | sha256sum --check --strict -
+          }
+
+          download_jar() {
+            curl -fsSL --retry 3 --retry-max-time 60 --max-time 60 -o "$jar.part" "$1/$filename" &&
+              verify_jar "$jar.part" &&
+              mv "$jar.part" "$jar"
+          }
+
+          if [[ ! -f "$jar" ]] || ! verify_jar "$jar"; then
+            if ! download_jar "https://github.com/ebourg/jsign/releases/download/$JSIGN_VERSION"; then
+              echo "::warning::Could not download and verify jsign from GitHub. Trying Maven Central."
+              download_jar "https://repo1.maven.org/maven2/net/jsign/jsign/$JSIGN_VERSION" || {
+                echo "::error::Could not obtain a verified jsign $JSIGN_VERSION JAR from either source."
+                exit 1
+              }
+            fi
+          fi
           echo "JSIGN_JAR=$jar" >> "$GITHUB_ENV"
 
       # rcodesign (apple-codesign) signs and notarizes macOS binaries from this Linux runner.
