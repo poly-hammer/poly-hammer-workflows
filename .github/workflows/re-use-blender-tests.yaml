@@ -82,6 +82,10 @@ on:
     secrets:
       CODECOV_TOKEN:
         required: false
+      CODECOV_SELF_HOSTED_TOKEN:
+        description: >-
+          Upload token from our own Codecov, for a repository whose CODECOV_SELF_HOSTED_URL variable is set.
+        required: false
       GH_PAT:
         required: true
       RUNNER_READ_TOKEN:
@@ -562,6 +566,34 @@ jobs:
         uses: codecov/codecov-action@v7
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
+          files: ./${{ inputs.extra || inputs.base }}-addon/reports/pytest/results.xml
+          report_type: "test_results"
+
+      # Our own Codecov (poly-hammer-services/codecov) next to codecov.io. A repository opts in with the variable
+      # CODECOV_SELF_HOSTED_URL and the secret CODECOV_SELF_HOSTED_TOKEN; without the variable nothing is sent.
+      - name: Upload coverage reports to self-hosted Codecov
+        if: >-
+          !cancelled() && vars.CODECOV_SELF_HOSTED_URL != '' &&
+          hashFiles(format('./{0}-addon/reports/coverage/results.xml', inputs.extra || inputs.base)) != ''
+        timeout-minutes: 3
+        continue-on-error: true
+        uses: codecov/codecov-action@v7
+        with:
+          url: ${{ vars.CODECOV_SELF_HOSTED_URL }}
+          token: ${{ secrets.CODECOV_SELF_HOSTED_TOKEN }}
+          files: ./${{ inputs.extra || inputs.base }}-addon/reports/coverage/results.xml
+          report_type: "coverage"
+
+      - name: Upload test reports to self-hosted Codecov
+        if: >-
+          !cancelled() && vars.CODECOV_SELF_HOSTED_URL != '' &&
+          hashFiles(format('./{0}-addon/reports/pytest/results.xml', inputs.extra || inputs.base)) != ''
+        timeout-minutes: 3
+        continue-on-error: true
+        uses: codecov/codecov-action@v7
+        with:
+          url: ${{ vars.CODECOV_SELF_HOSTED_URL }}
+          token: ${{ secrets.CODECOV_SELF_HOSTED_TOKEN }}
           files: ./${{ inputs.extra || inputs.base }}-addon/reports/pytest/results.xml
           report_type: "test_results"
 
