@@ -80,8 +80,6 @@ on:
         default: false
 
     secrets:
-      CODECOV_TOKEN:
-        required: false
       CODECOV_SELF_HOSTED_TOKEN:
         description: >-
           Upload token from our own Codecov, for a repository whose CODECOV_SELF_HOSTED_URL variable is set.
@@ -545,37 +543,13 @@ jobs:
 
       # A stalled upload otherwise holds the job until the operating system gives the connection up (about 16 minutes
       # on a self-hosted Linux runner on 2026-12-11), and a failed upload never failed the job.
-      - name: Upload coverage reports to Codecov
-        if: >-
-          !cancelled() &&
-          hashFiles(format('./{0}-addon/reports/coverage/results.xml', inputs.extra || inputs.base)) != ''
-        timeout-minutes: 5
-        continue-on-error: true
-        uses: codecov/codecov-action@v7
-        with:
-          token: ${{ secrets.CODECOV_TOKEN }}
-          files: ./${{ inputs.extra || inputs.base }}-addon/reports/coverage/results.xml
-          report_type: "coverage"
-
-      - name: Upload test reports to Codecov
-        if: >-
-          !cancelled() &&
-          hashFiles(format('./{0}-addon/reports/pytest/results.xml', inputs.extra || inputs.base)) != ''
-        timeout-minutes: 5
-        continue-on-error: true
-        uses: codecov/codecov-action@v7
-        with:
-          token: ${{ secrets.CODECOV_TOKEN }}
-          files: ./${{ inputs.extra || inputs.base }}-addon/reports/pytest/results.xml
-          report_type: "test_results"
-
-      # Our own Codecov (poly-hammer-services/codecov) next to codecov.io. A repository opts in with the variable
+      # Reports go to our own Codecov (poly-hammer-services/codecov). A repository opts in with the variable
       # CODECOV_SELF_HOSTED_URL and the secret CODECOV_SELF_HOSTED_TOKEN; without the variable nothing is sent.
-      - name: Upload coverage reports to self-hosted Codecov
+      - name: Upload coverage reports to Codecov
         if: >-
           !cancelled() && vars.CODECOV_SELF_HOSTED_URL != '' &&
           hashFiles(format('./{0}-addon/reports/coverage/results.xml', inputs.extra || inputs.base)) != ''
-        timeout-minutes: 3
+        timeout-minutes: 5
         continue-on-error: true
         uses: codecov/codecov-action@v7
         with:
@@ -584,11 +558,11 @@ jobs:
           files: ./${{ inputs.extra || inputs.base }}-addon/reports/coverage/results.xml
           report_type: "coverage"
 
-      - name: Upload test reports to self-hosted Codecov
+      - name: Upload test reports to Codecov
         if: >-
           !cancelled() && vars.CODECOV_SELF_HOSTED_URL != '' &&
           hashFiles(format('./{0}-addon/reports/pytest/results.xml', inputs.extra || inputs.base)) != ''
-        timeout-minutes: 3
+        timeout-minutes: 5
         continue-on-error: true
         uses: codecov/codecov-action@v7
         with:
